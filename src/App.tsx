@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AppData, Account, Envelope, EnvelopeMode, HistoryEntry } from './types';
-import { loadAppData, saveAppData } from './database/db';
+import { DEFAULT_DATA, DEMO_DATA, loadAppData, saveAppData } from './database/db';
 import {
   computeAutoAllocation,
   eurosToCents,
@@ -9,6 +9,8 @@ import {
 } from './utils/finance';
 
 type Tab = 'home' | 'accounts' | 'history' | 'archives' | 'settings';
+
+const PASTEL_COLORS = ['#D8E6DF', '#EFE3DC', '#DCE4EC', '#EBE6D5', '#E7E6E1', '#E4DCF0'];
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -21,30 +23,55 @@ export default function App() {
 
   // Modales
   const [modal, setModal] = useState<
-    null | 'deposit' | 'withdrawal' | 'transfer' | 'newEnvelope' | 'newAccount'
+    | null
+    | 'deposit'
+    | 'withdrawal'
+    | 'transfer'
+    | 'newEnvelope'
+    | 'editEnvelope'
+    | 'newAccount'
+    | 'editAccount'
   >(null);
 
-  // États des formulaires
+  // Apport
   const [depositStr, setDepositStr] = useState('');
   const [allocMode, setAllocMode] = useState<'auto' | 'custom'>('auto');
   const [customAllocs, setCustomAllocs] = useState<Record<string, string>>({});
 
+  // Dépense
   const [withdrawEnvId, setWithdrawEnvId] = useState('');
   const [withdrawStr, setWithdrawStr] = useState('');
   const [withdrawNote, setWithdrawNote] = useState('');
 
+  // Transfert via Autres
   const [transferEnvId, setTransferEnvId] = useState('');
   const [transferDirection, setTransferDirection] = useState<'toOther' | 'fromOther'>('toOther');
   const [transferStr, setTransferStr] = useState('');
 
+  // Nouvelle enveloppe
   const [newEnvName, setNewEnvName] = useState('');
   const [newEnvIcon, setNewEnvIcon] = useState('🌱');
+  const [newEnvColor, setNewEnvColor] = useState('#E0EBE5');
   const [newEnvMode, setNewEnvMode] = useState<EnvelopeMode>('percentage');
   const [newEnvTarget, setNewEnvTarget] = useState('');
 
+  // Édition d'enveloppe
+  const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
+  const [editEnvName, setEditEnvName] = useState('');
+  const [editEnvIcon, setEditEnvIcon] = useState('');
+  const [editEnvColor, setEditEnvColor] = useState('#E0EBE5');
+  const [editEnvMode, setEditEnvMode] = useState<EnvelopeMode>('percentage');
+  const [editEnvTarget, setEditEnvTarget] = useState('');
+
+  // Nouveau compte
   const [newAccName, setNewAccName] = useState('');
   const [newAccType, setNewAccType] = useState('Épargne');
   const [newAccBalance, setNewAccBalance] = useState('');
+
+  // Édition / ajustement de compte
+  const [editAccName, setEditAccName] = useState('');
+  const [editAccType, setEditAccType] = useState('');
+  const [editAccBalance, setEditAccBalance] = useState('');
 
   useEffect(() => {
     loadAppData().then((loaded) => setData(loaded));
@@ -227,7 +254,7 @@ export default function App() {
       accountId: selectedAccount.id,
       name: newEnvName.trim(),
       icon: newEnvIcon || '🌱',
-      color: '#E0EBE5',
+      color: newEnvColor,
       balanceCents: 0,
       mode: newEnvMode,
       targetCents: newEnvMode === 'fixed' ? Math.round(targetVal * 100) : undefined,
@@ -250,6 +277,60 @@ export default function App() {
     setModal(null);
   };
 
+  const openEditEnvelope = (env: Envelope) => {
+    setEditingEnvId(env.id);
+    setEditEnvName(env.name);
+    setEditEnvIcon(env.icon);
+    setEditEnvColor(env.color);
+    setEditEnvMode(env.mode);
+    if (env.mode === 'fixed' && env.targetCents !== undefined) {
+      setEditEnvTarget(String(env.targetCents / 100));
+    } else if (env.mode === 'percentage' && env.targetPercent !== undefined) {
+      setEditEnvTarget(String(env.targetPercent));
+    } else {
+      setEditEnvTarget('');
+    }
+    setModal('editEnvelope');
+  };
+
+  const handleSaveEnvelope = () => {
+    if (!selectedAccount || !editingEnvId || !editEnvName.trim()) return;
+    const existing = data.envelopes.find((e) => e.id === editingEnvId);
+    if (!existing) return;
+
+    const targetVal = parseFloat(editEnvTarget.replace(',', '.')) || 0;
+    const isOther = existing.mode === 'other';
+
+    const nextEnvelopes = data.envelopes.map((e) => {
+      if (e.id !== editingEnvId) return e;
+      return {
+        ...e,
+        name: editEnvName.trim(),
+        icon: editEnvIcon || e.icon,
+        color: editEnvColor,
+        mode: isOther ? 'other' : editEnvMode,
+        targetCents:
+          !isOther && editEnvMode === 'fixed' ? Math.round(targetVal * 100) : undefined,
+        targetPercent:
+          !isOther && editEnvMode === 'percentage' ? targetVal : undefined,
+      };
+    });
+
+    const entry = addHistory({
+      accountId: selectedAccount.id,
+      accountName: selectedAccount.name,
+      envelopeId: existing.id,
+      envelopeName: editEnvName.trim(),
+      type: 'adjustment',
+      amountCents: 0,
+      note: `Modification de l'enveloppe ${editEnvName.trim()}`,
+    });
+
+    persist({ ...data, envelopes: nextEnvelopes, history: [entry, ...data.history] });
+    setModal(null);
+    setEditingEnvId(null);
+  };
+
   const handleArchiveEnvelope = (env: Envelope) => {
     if (env.mode === 'other' || env.balanceCents !== 0) return;
     const acc = data.accounts.find((a) => a.id === env.accountId);
@@ -266,6 +347,10 @@ export default function App() {
       note: `Archivage de ${env.name}`,
     });
     persist({ ...data, envelopes: nextEnvelopes, history: [entry, ...data.history] });
+    if (modal === 'editEnvelope') {
+      setModal(null);
+      setEditingEnvId(null);
+    }
   };
 
   const handleCreateAccount = () => {
@@ -297,6 +382,82 @@ export default function App() {
     setNewAccName('');
     setNewAccBalance('');
     setModal(null);
+  };
+
+  const openEditAccount = () => {
+    if (!selectedAccount) return;
+    setEditAccName(selectedAccount.name);
+    setEditAccType(selectedAccount.type);
+    setEditAccBalance(String(selectedAccount.balanceCents / 100));
+    setModal('editAccount');
+  };
+
+  const handleSaveAccount = () => {
+    if (!selectedAccount || !editAccName.trim()) return;
+    const newBalanceCents = Math.max(0, eurosToCents(editAccBalance));
+    const delta = newBalanceCents - selectedAccount.balanceCents;
+    const otherEnv = accountEnvelopes.find((e) => e.mode === 'other');
+
+    if (delta < 0 && otherEnv && otherEnv.balanceCents + delta < 0) {
+      alert(
+        "Impossible de baisser le solde de ce montant : l'enveloppe « Autres » ne peut pas devenir négative. Transférez d'abord l'argent d'une enveloppe vers « Autres »."
+      );
+      return;
+    }
+
+    const nextAccounts = data.accounts.map((a) =>
+      a.id === selectedAccount.id
+        ? {
+            ...a,
+            name: editAccName.trim(),
+            type: editAccType.trim() || a.type,
+            balanceCents: newBalanceCents,
+          }
+        : a
+    );
+    const nextEnvelopes =
+      delta !== 0 && otherEnv
+        ? data.envelopes.map((e) =>
+            e.id === otherEnv.id ? { ...e, balanceCents: e.balanceCents + delta } : e
+          )
+        : data.envelopes;
+
+    const entry = addHistory({
+      accountId: selectedAccount.id,
+      accountName: editAccName.trim(),
+      type: 'adjustment',
+      amountCents: delta,
+      note:
+        delta !== 0
+          ? `Ajustement du solde ${editAccName.trim()} (via Autres)`
+          : `Modification du compte ${editAccName.trim()}`,
+      balanceBeforeCents: selectedAccount.balanceCents,
+      balanceAfterCents: newBalanceCents,
+    });
+
+    persist({
+      ...data,
+      accounts: nextAccounts,
+      envelopes: nextEnvelopes,
+      history: [entry, ...data.history],
+    });
+    setModal(null);
+  };
+
+  const handleResetData = () => {
+    if (window.confirm('Tout effacer et repartir d’une application vide ?')) {
+      persist(DEFAULT_DATA);
+      setSelectedAccountId(null);
+      setTab('home');
+    }
+  };
+
+  const handleLoadDemo = () => {
+    if (window.confirm('Charger les données de démonstration (Livret A 5 000 € + LDDS 1 500 €) ?')) {
+      persist(DEMO_DATA);
+      setSelectedAccountId(null);
+      setTab('home');
+    }
   };
 
   const handleExportJSON = () => {
@@ -333,6 +494,7 @@ export default function App() {
     selectedAccount && depositCentsPreview > 0
       ? computeAutoAllocation(depositCentsPreview, accountEnvelopes)
       : null;
+  const editingEnv = editingEnvId ? data.envelopes.find((e) => e.id === editingEnvId) : null;
 
   return (
     <div className="app-shell">
@@ -350,19 +512,30 @@ export default function App() {
               <div className="muted" style={{ marginBottom: 8 }}>
                 Mes comptes
               </div>
-              {data.accounts.map((acc) => (
-                <div
-                  key={acc.id}
-                  className="card account-row"
-                  onClick={() => setSelectedAccountId(acc.id)}
-                >
-                  <div>
-                    <div className="account-name">{acc.name}</div>
-                    <div className="account-type">{acc.type}</div>
+              {data.accounts.length === 0 ? (
+                <div className="card">
+                  <div className="muted" style={{ marginBottom: 12 }}>
+                    Aucun compte pour le moment. Commence par ajouter ton Livret A, LDDS ou compte courant.
                   </div>
-                  <div className="account-balance">{formatEUR(acc.balanceCents)}</div>
+                  <button className="btn btn-primary" onClick={() => setModal('newAccount')}>
+                    + Ajouter un compte
+                  </button>
                 </div>
-              ))}
+              ) : (
+                data.accounts.map((acc) => (
+                  <div
+                    key={acc.id}
+                    className="card account-row"
+                    onClick={() => setSelectedAccountId(acc.id)}
+                  >
+                    <div>
+                      <div className="account-name">{acc.name}</div>
+                      <div className="account-type">{acc.type}</div>
+                    </div>
+                    <div className="account-balance">{formatEUR(acc.balanceCents)}</div>
+                  </div>
+                ))
+              )}
             </>
           )}
 
@@ -374,19 +547,25 @@ export default function App() {
                   + Compte
                 </button>
               </div>
-              {data.accounts.map((acc) => (
-                <div
-                  key={acc.id}
-                  className="card account-row"
-                  onClick={() => setSelectedAccountId(acc.id)}
-                >
-                  <div>
-                    <div className="account-name">{acc.name}</div>
-                    <div className="account-type">{acc.type}</div>
-                  </div>
-                  <div className="account-balance">{formatEUR(acc.balanceCents)}</div>
+              {data.accounts.length === 0 ? (
+                <div className="card muted">
+                  Aucun compte enregistré. Clique sur « + Compte » pour commencer.
                 </div>
-              ))}
+              ) : (
+                data.accounts.map((acc) => (
+                  <div
+                    key={acc.id}
+                    className="card account-row"
+                    onClick={() => setSelectedAccountId(acc.id)}
+                  >
+                    <div>
+                      <div className="account-name">{acc.name}</div>
+                      <div className="account-type">{acc.type}</div>
+                    </div>
+                    <div className="account-balance">{formatEUR(acc.balanceCents)}</div>
+                  </div>
+                ))
+              )}
             </>
           )}
 
@@ -465,6 +644,21 @@ export default function App() {
                   </label>
                 </div>
               </div>
+
+              <div className="card">
+                <div style={{ fontWeight: 600, marginBottom: 6 }}>Données de l&apos;application</div>
+                <div className="muted" style={{ marginBottom: 12 }}>
+                  Tu peux repartir de zéro ou charger des données d&apos;exemple pour tester.
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button className="btn btn-danger" onClick={handleResetData}>
+                    Tout réinitialiser
+                  </button>
+                  <button className="btn btn-ghost" onClick={handleLoadDemo}>
+                    Charger la démo
+                  </button>
+                </div>
+              </div>
             </>
           )}
         </>
@@ -475,6 +669,9 @@ export default function App() {
               ← Retour
             </button>
             <h1>{selectedAccount.name}</h1>
+            <button className="btn btn-ghost" onClick={openEditAccount}>
+              Modifier
+            </button>
           </div>
 
           <div className="hero-card">
@@ -511,7 +708,7 @@ export default function App() {
           </div>
 
           <div className="muted" style={{ marginBottom: 10 }}>
-            Pastilles : objectif · réel
+            Pastilles : objectif · réel (touche une carte pour la modifier)
           </div>
 
           <div className="envelope-grid">
@@ -522,7 +719,12 @@ export default function App() {
                   : '—';
               const secondPill = `${realPercent(env.balanceCents, selectedAccount.balanceCents)} %`;
               return (
-                <div key={env.id} className="envelope-card">
+                <div
+                  key={env.id}
+                  className="envelope-card"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => openEditEnvelope(env)}
+                >
                   <div className="env-top">
                     <div className="env-icon" style={{ background: env.color }}>
                       {env.icon}
@@ -534,15 +736,6 @@ export default function App() {
                     <span className="pill pill-neutral">{firstPill}</span>
                     <span className="pill pill-green">{secondPill}</span>
                   </div>
-                  {env.mode !== 'other' && env.balanceCents === 0 && (
-                    <button
-                      className="btn btn-ghost"
-                      style={{ fontSize: 11, padding: '6px 8px' }}
-                      onClick={() => handleArchiveEnvelope(env)}
-                    >
-                      Archiver
-                    </button>
-                  )}
                 </div>
               );
             })}
@@ -741,6 +934,26 @@ export default function App() {
               <input value={newEnvIcon} onChange={(e) => setNewEnvIcon(e.target.value)} />
             </div>
             <div className="field">
+              <label>Couleur</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {PASTEL_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setNewEnvColor(c)}
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 999,
+                      background: c,
+                      border: newEnvColor === c ? '2px solid #253B32' : '1px solid #E5E3DC',
+                      cursor: 'pointer',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+            <div className="field">
               <label>Mode</label>
               <select
                 value={newEnvMode}
@@ -773,6 +986,89 @@ export default function App() {
         </div>
       )}
 
+      {/* MODALE ÉDITION ENVELOPPE */}
+      {modal === 'editEnvelope' && editingEnv && (
+        <div className="modal-backdrop" onClick={() => setModal(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h2>Modifier l&apos;enveloppe</h2>
+            <div className="field">
+              <label>Nom</label>
+              <input value={editEnvName} onChange={(e) => setEditEnvName(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Icône (emoji)</label>
+              <input value={editEnvIcon} onChange={(e) => setEditEnvIcon(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Couleur</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {PASTEL_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setEditEnvColor(c)}
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 999,
+                      background: c,
+                      border: editEnvColor === c ? '2px solid #253B32' : '1px solid #E5E3DC',
+                      cursor: 'pointer',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+            {editingEnv.mode !== 'other' && (
+              <>
+                <div className="field">
+                  <label>Mode</label>
+                  <select
+                    value={editEnvMode}
+                    onChange={(e) => setEditEnvMode(e.target.value as EnvelopeMode)}
+                  >
+                    <option value="percentage">Pourcentage (%)</option>
+                    <option value="fixed">Montant fixe (€)</option>
+                    <option value="manual">Manuelle</option>
+                  </select>
+                </div>
+                {editEnvMode !== 'manual' && (
+                  <div className="field">
+                    <label>
+                      {editEnvMode === 'percentage' ? 'Pourcentage (%)' : 'Objectif (€)'}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={editEnvTarget}
+                      onChange={(e) => setEditEnvTarget(e.target.value)}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <button
+                className="btn btn-primary"
+                style={{ width: '100%' }}
+                onClick={handleSaveEnvelope}
+              >
+                Enregistrer
+              </button>
+              {editingEnv.mode !== 'other' && editingEnv.balanceCents === 0 && (
+                <button
+                  className="btn btn-danger"
+                  style={{ width: '100%' }}
+                  onClick={() => handleArchiveEnvelope(editingEnv)}
+                >
+                  Archiver (solde à 0 €)
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODALE NOUVEAU COMPTE */}
       {modal === 'newAccount' && (
         <div className="modal-backdrop" onClick={() => setModal(null)}>
@@ -801,6 +1097,39 @@ export default function App() {
               onClick={handleCreateAccount}
             >
               Créer le compte
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MODALE ÉDITION / AJUSTEMENT COMPTE */}
+      {modal === 'editAccount' && selectedAccount && (
+        <div className="modal-backdrop" onClick={() => setModal(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h2>Modifier le compte</h2>
+            <div className="field">
+              <label>Nom du compte</label>
+              <input value={editAccName} onChange={(e) => setEditAccName(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Type</label>
+              <input value={editAccType} onChange={(e) => setEditAccType(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Solde réel (€) — l&apos;écart passe par « Autres »</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={editAccBalance}
+                onChange={(e) => setEditAccBalance(e.target.value)}
+              />
+            </div>
+            <button
+              className="btn btn-primary"
+              style={{ width: '100%' }}
+              onClick={handleSaveAccount}
+            >
+              Enregistrer
             </button>
           </div>
         </div>

@@ -7,6 +7,13 @@ const KEY = 'main';
 
 export const DEFAULT_DATA: AppData = {
   version: 1,
+  accounts: [],
+  envelopes: [],
+  history: [],
+};
+
+export const DEMO_DATA: AppData = {
+  version: 1,
   accounts: [
     {
       id: 'acc-livret-a',
